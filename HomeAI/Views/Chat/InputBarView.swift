@@ -176,6 +176,7 @@ public struct InputBarView: View {
                         viewModel.addTextAttachment(text: text, fileName: fileName)
                     },
                     onCommit: {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         viewModel.handleEnterKey(isShiftPressed: false, session: session, modelContext: modelContext)
                     }
                 )
@@ -197,6 +198,7 @@ public struct InputBarView: View {
                         || !viewModel.pendingAttachments.isEmpty
                         || !viewModel.pendingImages.isEmpty
                     Button {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         viewModel.sendMessage(in: session, modelContext: modelContext)
                     } label: {
                         Image(systemName: "arrow.up")

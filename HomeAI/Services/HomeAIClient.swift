@@ -396,7 +396,8 @@ public final class HomeAIClient {
         model: String,
         webSearchContext: String? = nil,
         modelSettings: HomeAIModelSettings? = nil,
-        enableTools: Bool = false
+        enableTools: Bool = false,
+        additionalTools: [[String: Any]] = []
     ) -> AsyncThrowingStream<SSEStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -413,6 +414,31 @@ public final class HomeAIClient {
                     request.addValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.addValue("text/event-stream", forHTTPHeaderField: "Accept")
                     self.applyAuthorization(to: &request)
+                    
+                    // Build combined OpenAI tools list (Web Search + enabled MCP tools)
+                    var combinedTools: [[String: Any]] = []
+                    if enableTools {
+                        combinedTools.append([
+                            "type": "function",
+                            "function": [
+                                "name": "web_search",
+                                "description": "Searches the live web or retrieves current weather and real-time facts.",
+                                "parameters": [
+                                    "type": "object",
+                                    "properties": [
+                                        "query": [
+                                            "type": "string",
+                                            "description": "The search query or weather location to look up."
+                                        ]
+                                    ],
+                                    "required": ["query"]
+                                ]
+                            ]
+                        ])
+                    }
+                    if !additionalTools.isEmpty {
+                        combinedTools.append(contentsOf: additionalTools)
+                    }
                     
                     // Add System Prompt & Web Search Grounding Context
                     var formattedMessages: [[String: Any]] = []
@@ -441,7 +467,13 @@ public final class HomeAIClient {
                     let totalPromptBudget = max(2048, Int(Double(maxContext) * 0.75))
                     
                     let systemPromptTokens = Self.estimateTokenCount(combinedSystemPrompt) + 4
-                    var budgetRemaining = max(1000, totalPromptBudget - systemPromptTokens)
+                    var toolsSchemaTokens = 0
+                    if !combinedTools.isEmpty,
+                       let toolsData = try? JSONSerialization.data(withJSONObject: combinedTools),
+                       let toolsStr = String(data: toolsData, encoding: .utf8) {
+                        toolsSchemaTokens = Self.estimateTokenCount(toolsStr)
+                    }
+                    var budgetRemaining = max(1000, totalPromptBudget - systemPromptTokens - toolsSchemaTokens)
                     
                     // Filter out failed messages
                     let validMessages = messages.filter { msg in
@@ -498,10 +530,14 @@ public final class HomeAIClient {
                         }
                     }
                     
+                    // Ensure sliding window pruning never leaves orphaned role:"tool" or dangling tool_calls
+                    formattedMessages = Self.sanitizeToolCallGroups(in: formattedMessages)
+                    
                     var bodyDict: [String: Any] = [
                         "model": model,
                         "messages": formattedMessages,
-                        "stream": true
+                        "stream": true,
+                        "stream_options": ["include_usage": true]
                     ]
                     
                     // Apply Model-specific Inference Settings
@@ -528,27 +564,9 @@ public final class HomeAIClient {
                         bodyDict["presence_penalty"] = presencePenalty
                     }
                     
-                    // Enable Tool Calling if requested
-                    if enableTools {
-                        bodyDict["tools"] = [
-                            [
-                                "type": "function",
-                                "function": [
-                                    "name": "web_search",
-                                    "description": "Searches the live web or retrieves current weather and real-time facts.",
-                                    "parameters": [
-                                        "type": "object",
-                                        "properties": [
-                                            "query": [
-                                                "type": "string",
-                                                "description": "The search query or weather location to look up."
-                                            ]
-                                        ],
-                                        "required": ["query"]
-                                    ]
-                                ]
-                            ]
-                        ]
+                    // Enable Tool Calling if requested or MCP tools are active
+                    if !combinedTools.isEmpty {
+                        bodyDict["tools"] = combinedTools
                         bodyDict["tool_choice"] = "auto"
                     }
                     
@@ -581,14 +599,61 @@ public final class HomeAIClient {
                         }
                     }
                     
+                    var toolCallAccumulators: [Int: (id: String, name: String, arguments: String)] = [:]
+                    var nextFallbackIndex = 0
+                    
                     for try await line in asyncBytes.lines {
                         if Task.isCancelled { break }
                         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                         if trimmed == "data: [DONE]" {
                             break
                         }
-                        if let event = SSEParser.parseEvent(from: line) {
-                            continuation.yield(event)
+                        guard let chunk = SSEParser.parseCompletionChunk(from: line) else {
+                            continue
+                        }
+                        if let usage = chunk.usage {
+                            continuation.yield(.usage(
+                                promptTokens: usage.promptTokens,
+                                completionTokens: usage.completionTokens,
+                                totalTokens: usage.totalTokens
+                            ))
+                        }
+                        guard let choice = chunk.choices.first else {
+                            continue
+                        }
+                        if let content = choice.delta.content, !content.isEmpty {
+                            continuation.yield(.content(content))
+                        }
+                        if let toolCalls = choice.delta.toolCalls {
+                            for tc in toolCalls {
+                                let idx = tc.index ?? nextFallbackIndex
+                                if tc.index == nil {
+                                    nextFallbackIndex += 1
+                                }
+                                var entry = toolCallAccumulators[idx] ?? (
+                                    id: (tc.id?.isEmpty == false ? tc.id! : "call_\(idx)"),
+                                    name: "",
+                                    arguments: ""
+                                )
+                                if let tcId = tc.id, !tcId.isEmpty {
+                                    entry.id = tcId
+                                }
+                                if let fnName = tc.function?.name, !fnName.isEmpty {
+                                    entry.name += fnName
+                                }
+                                if let fnArgs = tc.function?.arguments, !fnArgs.isEmpty {
+                                    entry.arguments += fnArgs
+                                }
+                                toolCallAccumulators[idx] = entry
+                            }
+                        }
+                    }
+                    
+                    if !Task.isCancelled {
+                        for idx in toolCallAccumulators.keys.sorted() {
+                            if let entry = toolCallAccumulators[idx], !entry.name.isEmpty {
+                                continuation.yield(.toolCall(name: entry.name, arguments: entry.arguments, id: entry.id))
+                            }
                         }
                     }
                     
@@ -632,7 +697,7 @@ public final class HomeAIClient {
     }
     
     /// Estimates the token count for a given text, accounting for high-density tabular/numeric/symbol data.
-    public static func estimateTokenCount(_ text: String) -> Int {
+    nonisolated public static func estimateTokenCount(_ text: String) -> Int {
         guard !text.isEmpty else { return 0 }
         let nonAlphanumeric = text.reduce(into: 0) { count, char in
             if !char.isLetter && !char.isWhitespace { count += 1 }
@@ -645,10 +710,10 @@ public final class HomeAIClient {
     
     /// Estimates tokens for a dictionary message representation.
     public static func estimateMessageTokens(_ messageDict: [String: Any]) -> Int {
+        var sum = 4
         if let content = messageDict["content"] as? String {
-            return estimateTokenCount(content) + 4
+            sum += estimateTokenCount(content)
         } else if let parts = messageDict["content"] as? [[String: Any]] {
-            var sum = 4
             for part in parts {
                 if let text = part["text"] as? String {
                     sum += estimateTokenCount(text)
@@ -656,9 +721,65 @@ public final class HomeAIClient {
                     sum += 1000
                 }
             }
-            return sum
         }
-        return 4
+        if let toolCalls = messageDict["tool_calls"] as? [[String: Any]],
+           let data = try? JSONSerialization.data(withJSONObject: toolCalls),
+           let str = String(data: data, encoding: .utf8) {
+            sum += estimateTokenCount(str)
+        }
+        return sum
+    }
+    
+    /// Ensures sliding-window pruning never sends orphaned `role: "tool"` messages or dangling `tool_calls`.
+    public static func sanitizeToolCallGroups(in messages: [[String: Any]]) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        var idx = 0
+        
+        if let first = messages.first, (first["role"] as? String) == "system" {
+            result.append(first)
+            idx = 1
+        }
+        
+        while idx < messages.count {
+            let msg = messages[idx]
+            let role = (msg["role"] as? String) ?? ""
+            
+            // Drop any orphaned leading or stray tool result messages
+            if role == "tool" {
+                idx += 1
+                continue
+            }
+            
+            if role == "assistant",
+               let toolCalls = msg["tool_calls"] as? [[String: Any]],
+               !toolCalls.isEmpty {
+                let expectedIDs = Set(toolCalls.compactMap { $0["id"] as? String }.filter { !$0.isEmpty })
+                var toolResponses: [[String: Any]] = []
+                var j = idx + 1
+                while j < messages.count, (messages[j]["role"] as? String) == "tool" {
+                    toolResponses.append(messages[j])
+                    j += 1
+                }
+                let presentIDs = Set(toolResponses.compactMap { $0["tool_call_id"] as? String }.filter { !$0.isEmpty })
+                let isCompleteGroup = !toolResponses.isEmpty && (expectedIDs.isEmpty || expectedIDs.isSubset(of: presentIDs))
+                
+                if isCompleteGroup {
+                    result.append(msg)
+                    result.append(contentsOf: toolResponses)
+                } else if let content = msg["content"] as? String, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    var stripped = msg
+                    stripped.removeValue(forKey: "tool_calls")
+                    result.append(stripped)
+                }
+                idx = j
+                continue
+            }
+            
+            result.append(msg)
+            idx += 1
+        }
+        
+        return result
     }
     
     /// Formats a single ChatMessage into the OpenAI dictionary payload, compacting attachments and content
@@ -671,6 +792,25 @@ public final class HomeAIClient {
         var messageDict: [String: Any] = [
             "role": msg.roleRaw
         ]
+        
+        if msg.role == .tool {
+            messageDict["tool_call_id"] = msg.toolCallId ?? ""
+            if let toolName = msg.name, !toolName.isEmpty {
+                messageDict["name"] = toolName
+            }
+            let toolBudget = isCurrentTurn ? max(600, maxTokenBudget) : 400
+            let processedOutput = DiagnosticDataProcessor.processContent(msg.content, maxTokenBudget: toolBudget)
+            messageDict["content"] = processedOutput
+            return messageDict
+        }
+        
+        if msg.role == .assistant,
+           let toolCallsJson = msg.toolCallsJson,
+           let tcData = toolCallsJson.data(using: .utf8),
+           let toolCalls = try? JSONSerialization.jsonObject(with: tcData) as? [[String: Any]],
+           !toolCalls.isEmpty {
+            messageDict["tool_calls"] = toolCalls
+        }
         
         let hasDirectImage = (msg.imageData != nil)
         let imageAttachments = msg.attachments.filter { $0.attachmentType == .image && $0.base64Data != nil }

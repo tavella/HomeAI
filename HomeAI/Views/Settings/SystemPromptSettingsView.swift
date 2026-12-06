@@ -15,6 +15,8 @@ public struct SystemPromptSettingsView: View {
     public let onSaveChanges: () -> Void
     public let onDeletePrompt: (SystemPromptPreset) -> Void
     
+    private let softGreenAccent = Color(red: 68/255, green: 162/255, blue: 96/255)
+    
     public init(
         editingPromptId: Binding<UUID?>,
         editingPromptName: Binding<String>,
@@ -97,12 +99,7 @@ public struct SystemPromptSettingsView: View {
                                             .foregroundColor(Color.themeText)
                                         
                                         if isSelected {
-                                            Text("Active")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(Color.blue.opacity(0.15)))
-                                                .foregroundColor(.blue)
+                                            SoftGreenBadge(text: "Active", icon: "checkmark.circle.fill")
                                         } else if preset.isBuiltIn {
                                             Text("Built-in")
                                                 .font(.system(size: 9, weight: .semibold))
@@ -124,7 +121,7 @@ public struct SystemPromptSettingsView: View {
                                 if isSelected {
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(.blue)
+                                        .foregroundColor(softGreenAccent)
                                 }
                                 
                                 Button {
@@ -142,10 +139,10 @@ public struct SystemPromptSettingsView: View {
                             .padding(.vertical, 8)
                             .background(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .fill(isSelected ? Color.blue.opacity(0.08) : Color.themeSurfaceVariant)
+                                    .fill(isSelected ? softGreenAccent.opacity(0.08) : Color.themeSurfaceVariant)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 10)
-                                            .stroke(isSelected ? Color.blue.opacity(0.35) : Color.clear, lineWidth: 1)
+                                            .stroke(isSelected ? softGreenAccent.opacity(0.35) : Color.clear, lineWidth: 1)
                                     )
                             )
                             .contentShape(Rectangle())

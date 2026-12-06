@@ -22,6 +22,9 @@ public struct ChatDetailView: View {
     @State private var selectedAttachmentForDetail: MessageAttachment? = nil
     @State private var flashingMessageId: UUID? = nil
     @State private var orientationChangeTrigger = false
+    @State private var isPinnedToBottom: Bool = true
+    @State private var isUserScrolling: Bool = false
+    @State private var visibleMessageLimit: Int = 80
     
     @State private var isModelActionLoading = false
     @State private var loadingModelId: String? = nil
@@ -324,6 +327,25 @@ public struct ChatDetailView: View {
                     // Messages Scroll View
                     ScrollViewReader { proxy in
                         setupScrollBehaviors(proxy: proxy)
+                            .overlay(alignment: .bottomTrailing) {
+                                if !isPinnedToBottom && !session.sortedMessages.isEmpty {
+                                    Button {
+                                        isPinnedToBottom = true
+                                        scrollToBottom(proxy: proxy, animated: true)
+                                    } label: {
+                                        Image(systemName: "arrow.down")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundColor(Color.themeText)
+                                            .frame(width: 36, height: 36)
+                                    }
+                                    .glassButtonStyle()
+                                    .padding(.trailing, 16)
+                                    .padding(.bottom, 12)
+                                    .accessibilityLabel("Scroll to bottom")
+                                    .accessibilityIdentifier("ScrollToBottomButton")
+                                    .transition(.scale.combined(with: .opacity))
+                                }
+                            }
                     }
                     
                     // Inline processing warning if another session is generating
@@ -359,6 +381,7 @@ public struct ChatDetailView: View {
                     
                     ChatInspectorView(
                         session: session,
+                        streamingText: viewModel.isGenerating ? viewModel.streamingResponseText : "",
                         onSwitchModel: { showingModelSwitcher = true },
                         onSwitchPrompt: { showingPromptSwitcher = true },
                         onRename: {
@@ -391,6 +414,7 @@ public struct ChatDetailView: View {
                         
                         ChatInspectorView(
                             session: session,
+                            streamingText: viewModel.isGenerating ? viewModel.streamingResponseText : "",
                             onSwitchModel: { showingModelSwitcher = true },
                             onSwitchPrompt: { showingPromptSwitcher = true },
                             onRename: {
@@ -631,43 +655,72 @@ public struct ChatDetailView: View {
     
     @ViewBuilder
     private func messagesScrollView() -> some View {
+        let allMessages = session.sortedMessages
         ScrollView {
-            if session.sortedMessages.isEmpty {
+            if allMessages.isEmpty && !viewModel.isGenerating {
                 emptyConversationDashboard
             } else {
-                LazyVStack(spacing: 12) {
-                    ForEach(session.sortedMessages) { message in
-                        MessageBubbleView(
-                            message: message,
-                            modelName: session.selectedModel ?? connection.defaultModelID,
-                            isSearchingWeb: viewModel.isSearchingWeb,
-                            webSearchStatus: viewModel.webSearchStatus,
-                            isHighlighted: flashingMessageId == message.id,
-                            onTapAttachment: { attachment in
-                                selectedAttachmentForDetail = attachment
-                            },
-                            onRetry: {
-                                viewModel.retryMessage(message, in: session, modelContext: modelContext)
-                            }
-                        )
-                        .id(message.id)
+                let displayedMessages: ArraySlice<ChatMessage> = {
+                    if let targetId = targetMessageId,
+                       let targetIdx = allMessages.firstIndex(where: { $0.id == targetId }) {
+                        let startIdx = min(targetIdx, max(0, allMessages.count - visibleMessageLimit))
+                        return allMessages[startIdx...]
+                    }
+                    return allMessages.suffix(visibleMessageLimit)
+                }()
+                let hiddenCount = allMessages.count - displayedMessages.count
+                
+                VStack(spacing: 12) {
+                    if hiddenCount > 0 {
+                        Button {
+                            visibleMessageLimit += 80
+                        } label: {
+                            Text("Load earlier messages (\(hiddenCount))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.blue)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.blue.opacity(0.1)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    
+                    ForEach(displayedMessages) { message in
+                        if message.role == .tool {
+                            ToolCallStatusPillView(message: message)
+                                .id(message.id)
+                        } else if message.role == .assistant &&
+                                    message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                    message.toolCallsJson != nil &&
+                                    !message.isStreaming {
+                            EmptyView()
+                        } else {
+                            HistoricalMessageBubbleRow(
+                                message: message,
+                                modelName: session.selectedModel ?? connection.defaultModelID,
+                                isHighlighted: flashingMessageId == message.id,
+                                onTapAttachment: { attachment in
+                                    selectedAttachmentForDetail = attachment
+                                },
+                                onRetry: {
+                                    viewModel.retryMessage(message, in: session, modelContext: modelContext)
+                                }
+                            )
+                            .equatable()
+                            .id(message.id)
+                        }
                     }
                     
                     if viewModel.isGenerating {
+                        if let activeTool = viewModel.activeToolCallStatus {
+                            ToolCallStatusPillView(activeStatus: activeTool)
+                                .id("activeToolCallPill")
+                        }
+                        
                         if !viewModel.streamingResponseText.isEmpty {
-                            MessageBubbleView(
-                                message: ChatMessage(
-                                    role: .assistant,
-                                    content: viewModel.streamingResponseText,
-                                    isStreaming: true
-                                ),
-                                modelName: session.selectedModel ?? connection.defaultModelID,
-                                isSearchingWeb: viewModel.isSearchingWeb,
-                                webSearchStatus: viewModel.webSearchStatus,
-                                isHighlighted: false,
-                                onTapAttachment: { _ in }
-                            )
-                            .id("streamingAssistantBubble")
+                            StreamingAssistantBubbleView(content: viewModel.streamingResponseText)
+                                .equatable()
+                                .id("streamingAssistantBubble")
                         } else {
                             HStack(spacing: 8) {
                                 TypingIndicatorView()
@@ -684,38 +737,46 @@ public struct ChatDetailView: View {
                     }
                     
                     Color.clear
-                        .frame(height: 1)
+                        .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
                         .id("chatBottomAnchor")
                 }
                 .padding(.horizontal, horizontalSizeClass == .regular ? 18 : 14)
                 .padding(.vertical, 16)
             }
         }
-        .scrollDismissesKeyboard(.immediately)
+        .scrollDismissesKeyboard(.interactively)
     }
     
     private func setupScrollBehaviors(proxy: ScrollViewProxy) -> some View {
         messagesScrollView()
-            .onChange(of: session.sortedMessages.count) { _, _ in
-                if targetMessageId == nil {
-                    DispatchQueue.main.async {
-                        scrollToBottom(proxy: proxy, animated: true)
+            .modifier(
+                NativeChatScrollModifier(
+                    isPinnedToBottom: $isPinnedToBottom,
+                    isUserScrolling: $isUserScrolling,
+                    hasTargetMessage: targetMessageId != nil,
+                    streamingResponseText: viewModel.streamingResponseText,
+                    onScrollToBottom: {
+                        scrollToBottom(proxy: proxy, animated: false)
                     }
-                }
-            }
-            .onChange(of: viewModel.streamingResponseText) { _, _ in
-                if targetMessageId == nil {
+                )
+            )
+            .onChange(of: viewModel.userMessageSendCount) { _, _ in
+                isPinnedToBottom = true
+                DispatchQueue.main.async {
                     scrollToBottom(proxy: proxy, animated: false)
                 }
             }
-            .onChange(of: viewModel.streamingMessageId) { _, messageId in
-                if messageId != nil {
+            .onChange(of: session.sortedMessages.count) { _, _ in
+                if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
                     DispatchQueue.main.async {
-                        scrollToBottom(proxy: proxy, animated: true)
+                        scrollToBottom(proxy: proxy, animated: false)
                     }
                 }
             }
             .onChange(of: session.id) { _, _ in
+                visibleMessageLimit = 80
+                isPinnedToBottom = (targetMessageId == nil)
+                isUserScrolling = false
                 if targetMessageId == nil {
                     DispatchQueue.main.async {
                         scrollToBottom(proxy: proxy, animated: false)
@@ -723,9 +784,20 @@ public struct ChatDetailView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                if targetMessageId == nil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        scrollToBottom(proxy: proxy, animated: true)
+                if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                            scrollToBottom(proxy: proxy, animated: false)
+                        }
+                    }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                        if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                            scrollToBottom(proxy: proxy, animated: false)
+                        }
                     }
                 }
             }
@@ -739,6 +811,7 @@ public struct ChatDetailView: View {
     
     private func handleOnAppear(proxy: ScrollViewProxy) {
         if let targetId = targetMessageId {
+            isPinnedToBottom = false
             flashingMessageId = targetId
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 withAnimation(.easeInOut(duration: 0.4)) {
@@ -751,18 +824,24 @@ public struct ChatDetailView: View {
                 }
             }
         } else {
+            isPinnedToBottom = true
             scrollToBottom(proxy: proxy, animated: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                scrollToBottom(proxy: proxy, animated: false)
+                if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                scrollToBottom(proxy: proxy, animated: false)
+                if targetMessageId == nil && isPinnedToBottom && !isUserScrolling {
+                    scrollToBottom(proxy: proxy, animated: false)
+                }
             }
         }
     }
     
     private func handleTargetMessageChange(_ newTargetId: UUID?, proxy: ScrollViewProxy) {
         if let newTargetId = newTargetId {
+            isPinnedToBottom = false
             flashingMessageId = newTargetId
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 withAnimation(.easeInOut(duration: 0.4)) {
@@ -775,7 +854,8 @@ public struct ChatDetailView: View {
                 }
             }
         } else {
-            scrollToBottom(proxy: proxy, animated: true)
+            isPinnedToBottom = true
+            scrollToBottom(proxy: proxy, animated: false)
         }
     }
 
@@ -786,7 +866,11 @@ public struct ChatDetailView: View {
                 proxy.scrollTo("chatBottomAnchor", anchor: .bottom)
             }
         } else {
-            proxy.scrollTo("chatBottomAnchor", anchor: .bottom)
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo("chatBottomAnchor", anchor: .bottom)
+            }
         }
     }
 
@@ -838,11 +922,150 @@ public struct ChatDetailView: View {
     }
 }
 
+private struct ChatScrollState: Equatable {
+    let isNearBottom: Bool
+    let isOvershotPastBottom: Bool
+}
+
+private struct NativeChatScrollModifier: ViewModifier {
+    @Binding var isPinnedToBottom: Bool
+    @Binding var isUserScrolling: Bool
+    let hasTargetMessage: Bool
+    let streamingResponseText: String
+    let onScrollToBottom: () -> Void
+    
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .defaultScrollAnchor(hasTargetMessage ? nil : .bottom, for: .initialOffset)
+                .defaultScrollAnchor(isPinnedToBottom ? .bottom : .top, for: .sizeChanges)
+                .onScrollPhaseChange { _, newPhase in
+                    let userActive = (newPhase == .interacting || newPhase == .tracking || newPhase == .decelerating)
+                    if isUserScrolling != userActive {
+                        isUserScrolling = userActive
+                    }
+                }
+                .onScrollGeometryChange(for: ChatScrollState.self) { geo in
+                    let maxOffsetY = max(
+                        -geo.contentInsets.top,
+                        geo.contentSize.height + geo.contentInsets.bottom - geo.containerSize.height
+                    )
+                    let distanceToBottom = maxOffsetY - geo.contentOffset.y
+                    let isNearBottom = distanceToBottom <= 55
+                    let isOvershotPastBottom = geo.contentSize.height > 0 && geo.contentOffset.y > maxOffsetY + 8
+                    return ChatScrollState(isNearBottom: isNearBottom, isOvershotPastBottom: isOvershotPastBottom)
+                } action: { _, newState in
+                    if newState.isOvershotPastBottom && !isUserScrolling {
+                        onScrollToBottom()
+                    }
+                    if newState.isNearBottom {
+                        if !isPinnedToBottom {
+                            isPinnedToBottom = true
+                        }
+                    } else {
+                        if isUserScrolling {
+                            if isPinnedToBottom {
+                                isPinnedToBottom = false
+                            }
+                        } else if isPinnedToBottom && !hasTargetMessage {
+                            onScrollToBottom()
+                        }
+                    }
+                }
+        } else {
+            content
+                .defaultScrollAnchor(hasTargetMessage ? nil : .bottom)
+                .onChange(of: streamingResponseText) { _, _ in
+                    if !hasTargetMessage && isPinnedToBottom && !isUserScrolling {
+                        onScrollToBottom()
+                    }
+                }
+        }
+    }
+}
+
+private struct HistoricalMessageBubbleRow: View, Equatable {
+    let message: ChatMessage
+    let modelName: String
+    let isHighlighted: Bool
+    let contentSnapshot: String
+    let statusSnapshot: String
+    let tokenCountSnapshot: Int?
+    let groundingSnapshot: String?
+    let attachmentCountSnapshot: Int
+    let hasLegacyImageSnapshot: Bool
+    let onTapAttachment: (MessageAttachment) -> Void
+    let onRetry: () -> Void
+    
+    init(
+        message: ChatMessage,
+        modelName: String,
+        isHighlighted: Bool,
+        onTapAttachment: @escaping (MessageAttachment) -> Void,
+        onRetry: @escaping () -> Void
+    ) {
+        self.message = message
+        self.modelName = modelName
+        self.isHighlighted = isHighlighted
+        self.contentSnapshot = message.content
+        self.statusSnapshot = message.status
+        self.tokenCountSnapshot = message.tokenCount
+        self.groundingSnapshot = message.groundingMetadataJson
+        self.attachmentCountSnapshot = message.attachments.count
+        self.hasLegacyImageSnapshot = (message.imageData != nil)
+        self.onTapAttachment = onTapAttachment
+        self.onRetry = onRetry
+    }
+    
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message.id == rhs.message.id &&
+        lhs.message.roleRaw == rhs.message.roleRaw &&
+        lhs.contentSnapshot == rhs.contentSnapshot &&
+        lhs.statusSnapshot == rhs.statusSnapshot &&
+        lhs.tokenCountSnapshot == rhs.tokenCountSnapshot &&
+        lhs.groundingSnapshot == rhs.groundingSnapshot &&
+        lhs.attachmentCountSnapshot == rhs.attachmentCountSnapshot &&
+        lhs.hasLegacyImageSnapshot == rhs.hasLegacyImageSnapshot &&
+        lhs.modelName == rhs.modelName &&
+        lhs.isHighlighted == rhs.isHighlighted
+    }
+    
+    var body: some View {
+        MessageBubbleView(
+            message: message,
+            modelName: modelName,
+            isSearchingWeb: false,
+            webSearchStatus: nil,
+            isHighlighted: isHighlighted,
+            onTapAttachment: onTapAttachment,
+            onRetry: onRetry
+        )
+    }
+}
+
+private struct StreamingAssistantBubbleView: View, Equatable {
+    let content: String
+    
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                MarkdownContentView(content: content, isUser: false, isStreaming: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .liquidGlassMessageBubble(isUser: false)
+            }
+            Spacer(minLength: 24)
+        }
+    }
+}
+
 // MARK: - Unfolded Side-Screen Context & Session Inspector Pane
 
 public struct ChatInspectorView: View {
     @Bindable public var session: ChatSession
     @ObservedObject private var connection = ConnectionManager.shared
+    public var streamingText: String = ""
     public var onSwitchModel: () -> Void
     public var onSwitchPrompt: () -> Void
     public var onRename: () -> Void
@@ -852,6 +1075,7 @@ public struct ChatInspectorView: View {
     
     public init(
         session: ChatSession,
+        streamingText: String = "",
         onSwitchModel: @escaping () -> Void,
         onSwitchPrompt: @escaping () -> Void,
         onRename: @escaping () -> Void,
@@ -860,6 +1084,7 @@ public struct ChatInspectorView: View {
         onClose: (() -> Void)? = nil
     ) {
         self.session = session
+        self.streamingText = streamingText
         self.onSwitchModel = onSwitchModel
         self.onSwitchPrompt = onSwitchPrompt
         self.onRename = onRename
@@ -874,7 +1099,10 @@ public struct ChatInspectorView: View {
     }
     
     private var totalTokens: Int {
-        session.sortedMessages.compactMap(\.tokenCount).reduce(0, +)
+        let persisted = session.sortedMessages
+            .filter { !$0.isFailed }
+            .reduce(0) { $0 + $1.effectiveTokenCount }
+        return persisted + HomeAIClient.estimateTokenCount(streamingText)
     }
     
     public var body: some View {

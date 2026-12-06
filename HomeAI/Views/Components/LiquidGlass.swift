@@ -438,6 +438,50 @@ public struct LiquidGlassBadge: View {
     }
 }
 
+// MARK: - Soft Eye-Friendly Green Badge
+
+public struct SoftGreenBadge: View {
+    public let text: String
+    public let icon: String?
+    
+    public init(text: String, icon: String? = nil) {
+        self.text = text
+        self.icon = icon
+    }
+    
+    public var body: some View {
+        HStack(spacing: 4) {
+            if let icon = icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .bold))
+            }
+            Text(text)
+                .font(.system(size: 10, weight: .semibold))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .foregroundColor(Color(red: 12/255, green: 32/255, blue: 20/255))
+        .background(
+            Capsule()
+                .fill(Color(red: 128/255, green: 198/255, blue: 146/255))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.5),
+                                    Color(red: 56/255, green: 134/255, blue: 76/255).opacity(0.45)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.85
+                        )
+                )
+        )
+    }
+}
+
 // MARK: - Floating Glass Bottom Island Navigation (Option 4)
 
 public struct LiquidGlassFloatingBottomBar<Tab: Hashable & Identifiable>: View {

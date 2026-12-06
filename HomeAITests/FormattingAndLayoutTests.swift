@@ -471,4 +471,32 @@ final class FormattingAndLayoutTests: XCTestCase {
         let shieldView = PrivacyShieldView()
         XCTAssertNotNil(shieldView)
     }
+    
+    func testMarkdownBlockParsingDeterministicIdentifiersAndStreamingInit() {
+        let markdown = """
+        - Repeat item
+        - Repeat item
+        
+        ---
+        
+        1. First step
+        2. Second step
+        """
+        
+        let firstParse = MarkdownContentView.parseBlocks(markdown)
+        let secondParse = MarkdownContentView.parseBlocks(markdown)
+        
+        XCTAssertEqual(firstParse, secondParse)
+        XCTAssertEqual(firstParse.map(\.id), secondParse.map(\.id))
+        
+        if case .bulletList(let items) = firstParse.first {
+            XCTAssertEqual(items.count, 2)
+            XCTAssertNotEqual(items[0].id, items[1].id)
+        } else {
+            XCTFail("Expected bulletList as first block")
+        }
+        
+        let streamingView = MarkdownContentView(content: markdown, isUser: false, isStreaming: true)
+        XCTAssertTrue(streamingView.isStreaming)
+    }
 }

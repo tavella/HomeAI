@@ -28,7 +28,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>HomeAI requires access to your camera to attach photos directly to your prompts for visual processing.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>HomeAI requires access to your local network and Tailscale VPN to connect to your local oMLX server.</string>
+	<string>HomeAI requires access to your local network and Tailscale VPN to connect to your local oMLX and MCP servers.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>HomeAI requires permission to save generated or attached images to your photo library.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

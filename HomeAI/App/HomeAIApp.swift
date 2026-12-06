@@ -32,7 +32,8 @@ struct HomeAIApp: App {
                 Conversation.self,
                 ChatMessage.self,
                 MessageAttachment.self,
-                HostPreset.self
+                HostPreset.self,
+                MCPServerConfig.self
             ])
             let config = ModelConfiguration(
                 schema: schema,
@@ -49,7 +50,8 @@ struct HomeAIApp: App {
                     Conversation.self,
                     ChatMessage.self,
                     MessageAttachment.self,
-                    HostPreset.self
+                    HostPreset.self,
+                    MCPServerConfig.self
                 ])
                 let localConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false, cloudKitDatabase: .none)
                 container = try ModelContainer(for: schema, configurations: [localConfig])
@@ -60,7 +62,8 @@ struct HomeAIApp: App {
                         Conversation.self,
                         ChatMessage.self,
                         MessageAttachment.self,
-                        HostPreset.self
+                        HostPreset.self,
+                        MCPServerConfig.self
                     ])
                     let fallbackConfig = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
                     container = try ModelContainer(for: schema, configurations: [fallbackConfig])
