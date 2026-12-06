@@ -1,0 +1,47 @@
+# Xcode
+build/
+DerivedData/
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcresult
+
+# Xcode Project & Workspace configuration
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+*.xcworkspace/*
+!*.xcworkspace/contents.xcworkspacedata
+
+# Personal / User Data
+xcuserdata/
+*.xcuserdatad/
+*.xcuserstate
+project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# macOS system files
+.DS_Store
+*/.DS_Store
+**/.DS_Store
+*.swp
+*~
+*.orig
+
+# Local development & deployment scripts
+scripts/
+create_xcodeproj.py
+
+# Local environment configuration
+.env
+.env.*
+*.local
+.gemini/
