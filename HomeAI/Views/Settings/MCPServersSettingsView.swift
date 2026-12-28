@@ -18,7 +18,7 @@ public struct MCPServersSettingsView: View {
         LiquidGlassCard(
             icon: "externaldrive.connected.to.line.below",
             title: "MCP Servers",
-            subtitle: "Connect NAS & local Streamable HTTP tool servers",
+            subtitle: "Connect remote & local Streamable HTTP MCP tool servers",
             tint: nil,
             headerTrailing: {
                 Button {
@@ -38,7 +38,7 @@ public struct MCPServersSettingsView: View {
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 if servers.isEmpty {
-                    Text("No MCP servers configured. Add your Remote Storage MCP or local Streamable HTTP MCP endpoint (e.g., http://192.168.1.x:8442/mcp or https://192.168.1.x:8443/mcp) to give local models access to NAS tools.")
+                    Text("No MCP servers configured. Add your remote or local Streamable HTTP MCP endpoint (e.g., https://mcp.local:8443/mcp) to give local models access to external MCP tools.")
                         .font(.caption)
                         .foregroundColor(Color.themeSecondaryText)
                         .fixedSize(horizontal: false, vertical: true)

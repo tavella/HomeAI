@@ -85,19 +85,19 @@ final class MCPClientManagerTests: XCTestCase {
         
         let tlsConfig = MCPClientManager.makeSessionConfiguration(
             endpointURL: httpsURL,
-            bearerToken: "nas-token",
+            bearerToken: "mcp-token",
             allowSelfSignedTLS: true
         )
-        XCTAssertEqual(tlsConfig.httpAdditionalHeaders?["Authorization"] as? String, "Bearer nas-token")
+        XCTAssertEqual(tlsConfig.httpAdditionalHeaders?["Authorization"] as? String, "Bearer mcp-token")
         XCTAssertTrue(tlsConfig.protocolClasses?.contains(where: { $0 == MCPSelfSignedTLSURLProtocol.self }) == true)
         XCTAssertTrue(MCPSelfSignedTLSURLProtocol.isTrusted(url: httpsURL))
         
         let plainHttpConfig = MCPClientManager.makeSessionConfiguration(
             endpointURL: httpURL,
-            bearerToken: "nas-token",
+            bearerToken: "mcp-token",
             allowSelfSignedTLS: true
         )
-        XCTAssertEqual(plainHttpConfig.httpAdditionalHeaders?["Authorization"] as? String, "Bearer nas-token")
+        XCTAssertEqual(plainHttpConfig.httpAdditionalHeaders?["Authorization"] as? String, "Bearer mcp-token")
         XCTAssertFalse(plainHttpConfig.protocolClasses?.contains(where: { $0 == MCPSelfSignedTLSURLProtocol.self }) == true)
         
         let strictHttpsConfig = MCPClientManager.makeSessionConfiguration(
@@ -184,7 +184,7 @@ final class MCPClientManagerTests: XCTestCase {
                         "tools": [
                             [
                                 "name": "list_shares",
-                                "description": "List shared folders on the Remote Storage MCP",
+                                "description": "List shared folders on the MCP server",
                                 "inputSchema": [
                                     "type": "object",
                                     "properties": [
@@ -194,7 +194,7 @@ final class MCPClientManagerTests: XCTestCase {
                             ],
                             [
                                 "name": "system_reboot",
-                                "description": "Reboot the NAS",
+                                "description": "Reboot the server",
                                 "inputSchema": [
                                     "type": "object",
                                     "properties": [:]
@@ -316,7 +316,7 @@ final class MCPClientManagerTests: XCTestCase {
             session: mockSession
         )
         
-        let priorUser = ChatMessage(role: .user, content: "Check NAS shares")
+        let priorUser = ChatMessage(role: .user, content: "Check MCP server shares")
         let priorAssistantToolCall = ChatMessage(
             role: .assistant,
             content: "",
@@ -424,7 +424,7 @@ final class MCPClientManagerTests: XCTestCase {
         let withStored = ChatMessage(role: .assistant, content: "Short", tokenCount: 88)
         XCTAssertEqual(withStored.effectiveTokenCount, 88)
         
-        let legacyTextOnly = ChatMessage(role: .user, content: "Please summarize the Remote Storage MCP health status.")
+        let legacyTextOnly = ChatMessage(role: .user, content: "Please summarize the MCP server health status.")
         XCTAssertNil(legacyTextOnly.tokenCount)
         XCTAssertGreaterThan(legacyTextOnly.effectiveTokenCount, 0)
         

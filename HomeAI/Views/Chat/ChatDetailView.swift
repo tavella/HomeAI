@@ -1236,7 +1236,7 @@ public struct ChatInspectorView: View {
                         .font(.system(size: 11.5, weight: .bold))
                         .foregroundColor(Color.themeSecondaryText)
                     
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    VStack(spacing: 8) {
                         quickActionTile(title: "Rename", icon: "pencil", tint: .orange) {
                             onRename()
                         }
@@ -1257,6 +1257,7 @@ public struct ChatInspectorView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity)
                 }
             }
             .padding(.horizontal, 12)
