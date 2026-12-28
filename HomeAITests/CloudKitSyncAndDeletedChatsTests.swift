@@ -496,7 +496,8 @@ final class CloudKitSyncAndDeletedChatsTests: XCTestCase {
             Conversation.self,
             ChatMessage.self,
             MessageAttachment.self,
-            HostPreset.self
+            HostPreset.self,
+            MCPServerConfig.self
         ])
         let config = ModelConfiguration(
             schema: schema,

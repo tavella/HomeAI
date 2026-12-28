@@ -142,4 +142,27 @@ public actor KeychainManager {
     public func deletePresetApiKey(for presetID: UUID) throws {
         try delete(key: presetApiKeyAccount(for: presetID))
     }
+    
+    // MARK: - MCP Server Bearer Token Convenience
+    public func mcpBearerTokenAccount(for serverID: UUID) -> String {
+        return serverID.uuidString
+    }
+    
+    public func saveMCPBearerToken(_ token: String, for serverID: UUID) throws {
+        let account = mcpBearerTokenAccount(for: serverID)
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try delete(key: account)
+        } else {
+            try save(key: account, string: trimmed)
+        }
+    }
+    
+    public func getMCPBearerToken(for serverID: UUID) -> String? {
+        return getString(key: mcpBearerTokenAccount(for: serverID))
+    }
+    
+    public func deleteMCPBearerToken(for serverID: UUID) throws {
+        try delete(key: mcpBearerTokenAccount(for: serverID))
+    }
 }

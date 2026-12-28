@@ -440,6 +440,32 @@ public struct FunctionDelta: Codable, Equatable {
     }
 }
 
+public struct CompletionUsage: Codable, Equatable {
+    public let promptTokens: Int
+    public let completionTokens: Int
+    public let totalTokens: Int
+    
+    enum CodingKeys: String, CodingKey {
+        case promptTokens = "prompt_tokens"
+        case completionTokens = "completion_tokens"
+        case totalTokens = "total_tokens"
+    }
+    
+    public init(promptTokens: Int = 0, completionTokens: Int = 0, totalTokens: Int = 0) {
+        self.promptTokens = promptTokens
+        self.completionTokens = completionTokens
+        self.totalTokens = totalTokens
+    }
+    
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.promptTokens = try container.decodeIfPresent(Int.self, forKey: .promptTokens) ?? 0
+        self.completionTokens = try container.decodeIfPresent(Int.self, forKey: .completionTokens) ?? 0
+        let decodedTotal = try container.decodeIfPresent(Int.self, forKey: .totalTokens)
+        self.totalTokens = decodedTotal ?? (self.promptTokens + self.completionTokens)
+    }
+}
+
 public struct ChatCompletionChunk: Codable {
     public struct Choice: Codable {
         public struct Delta: Codable {
@@ -473,9 +499,22 @@ public struct ChatCompletionChunk: Codable {
     }
     public let id: String?
     public let choices: [Choice]
+    public let usage: CompletionUsage?
     
-    public init(id: String? = nil, choices: [Choice]) {
+    enum CodingKeys: String, CodingKey {
+        case id, choices, usage
+    }
+    
+    public init(id: String? = nil, choices: [Choice], usage: CompletionUsage? = nil) {
         self.id = id
         self.choices = choices
+        self.usage = usage
+    }
+    
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(String.self, forKey: .id)
+        self.choices = try container.decodeIfPresent([Choice].self, forKey: .choices) ?? []
+        self.usage = try container.decodeIfPresent(CompletionUsage.self, forKey: .usage)
     }
 }

@@ -4,7 +4,11 @@ public struct GeneralSettingsView: View {
     @ObservedObject public var viewModel: SettingsViewModel
     @ObservedObject private var connection = ConnectionManager.shared
     @ObservedObject private var cloudKitMonitor = CloudKitSyncMonitor.shared
+    @Environment(\.modelContext) private var modelContext
     @State private var showingDeletedChats = false
+    @State private var exportFileURL: URL? = nil
+    @State private var showingImportPicker = false
+    @State private var importAlertMessage: String? = nil
     
     public init(viewModel: SettingsViewModel) {
         self.viewModel = viewModel
@@ -116,6 +120,54 @@ public struct GeneralSettingsView: View {
                 }
             }
             
+            // Data Transfer Card (Android Phase 4.5 parity: iOS ↔ Android JSON bridge)
+            LiquidGlassCard(
+                icon: "arrow.up.arrow.down",
+                title: "Data Transfer",
+                subtitle: "Export and import conversations as JSON",
+                tint: nil
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Export all conversations (including trashed) to a JSON file, or merge chats from an export file — compatible with the HomeAndI Android app. Attachment files are referenced by name only.")
+                        .font(.caption)
+                        .foregroundColor(Color.themeSecondaryText)
+
+                    Button {
+                        exportConversations()
+                    } label: {
+                        HStack {
+                            Image(systemName: "square.and.arrow.up")
+                            Text("Export Conversations")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(Color.themeSecondaryText)
+                        }
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundColor(.blue)
+                    }
+                    .glassButtonStyle()
+
+                    Button {
+                        showingImportPicker = true
+                    } label: {
+                        HStack {
+                            Image(systemName: "square.and.arrow.down")
+                            Text("Import Conversations")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundColor(Color.themeSecondaryText)
+                        }
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundColor(.blue)
+                    }
+                    .glassButtonStyle()
+                }
+            }
+
             // App Diagnostics and System
             LiquidGlassCard(
                 icon: "info.circle",
@@ -222,8 +274,61 @@ public struct GeneralSettingsView: View {
         .sheet(isPresented: $showingDeletedChats) {
             DeletedChatsView()
         }
+        .sheet(isPresented: Binding(
+            get: { exportFileURL != nil },
+            set: { if !$0 { exportFileURL = nil } }
+        )) {
+            if let url = exportFileURL {
+                ShareSheet(activityItems: [url])
+            }
+        }
+        .sheet(isPresented: $showingImportPicker) {
+            DocumentPicker(
+                onDocumentPicked: { url in importConversations(from: url) },
+                allowedContentTypes: [.json]
+            )
+        }
+        .alert(
+            "Import Conversations",
+            isPresented: Binding(
+                get: { importAlertMessage != nil },
+                set: { if !$0 { importAlertMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { importAlertMessage = nil }
+        } message: {
+            Text(importAlertMessage ?? "")
+        }
         .task {
             await cloudKitMonitor.checkAccountStatus()
+        }
+    }
+
+    private func exportConversations() {
+        do {
+            let json = try ConversationExportImport().exportToJSON(modelContext: modelContext)
+            let timestamp = Int(Date().timeIntervalSince1970)
+            let fileName = "\(ExportFormat.fileNamePrefix)-\(timestamp).json"
+            exportFileURL = DocumentExporter.shared.createTemporaryFile(content: json, fileName: fileName)
+            if exportFileURL == nil {
+                importAlertMessage = "Export failed: could not write the export file."
+            }
+        } catch {
+            importAlertMessage = "Export failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func importConversations(from url: URL) {
+        do {
+            let json = try String(contentsOf: url, encoding: .utf8)
+            let report = try ConversationExportImport().importFromJSON(json, modelContext: modelContext)
+            importAlertMessage = """
+                Imported \(report.importedSessions) session(s) (\(report.importedMessages) messages), \
+                remapped \(report.remappedSessions) conflicting session(s), \
+                skipped \(report.skippedDuplicates) duplicate(s).
+                """
+        } catch {
+            importAlertMessage = "Import failed: \(error.localizedDescription)"
         }
     }
     

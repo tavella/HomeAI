@@ -449,6 +449,35 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertTrue(customBgManager.isRunning, "Entering background while generating must assert/renew background execution task")
         customVM.stopGeneration()
     }
+    
+    func testSendMessagePopulatesUserMessageTokenCount() {
+        let session = ChatSession(title: "Token Check")
+        context.insert(session)
+        
+        let initialSendCount = viewModel.userMessageSendCount
+        viewModel.inputText = "Count the tokens in this user message please."
+        viewModel.sendMessage(in: session, modelContext: context)
+        
+        XCTAssertEqual(viewModel.userMessageSendCount, initialSendCount + 1)
+        XCTAssertEqual(session.sortedMessages.count, 1)
+        let savedTokenCount = session.sortedMessages.first?.tokenCount ?? 0
+        XCTAssertGreaterThan(savedTokenCount, 0)
+        viewModel.stopGeneration()
+    }
+    
+    func testStopGenerationCommitsFallbackStreamingResponseText() {
+        let session = ChatSession(title: "Stop Commit Check")
+        context.insert(session)
+        
+        viewModel.inputText = "Hello"
+        viewModel.sendMessage(in: session, modelContext: context)
+        viewModel.streamingResponseText = "Buffered partial reply"
+        viewModel.stopGeneration()
+        
+        XCTAssertFalse(viewModel.isGenerating)
+        XCTAssertEqual(viewModel.streamingResponseText, "")
+        XCTAssertEqual(session.sortedMessages.last?.content, "Buffered partial reply")
+    }
 }
 
 private final class MockBackgroundTaskProviderForVM: BackgroundTaskProvider, @unchecked Sendable {

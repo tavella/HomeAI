@@ -70,7 +70,11 @@ public final class Conversation: Identifiable {
     }
     
     public var lastMessageSnippet: String {
-        guard let lastMsg = sortedMessages.last else { return "No messages yet" }
+        let visibleMessages = sortedMessages.filter {
+            ($0.role == .user || $0.role == .assistant) &&
+            !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let lastMsg = visibleMessages.last ?? sortedMessages.last else { return "No messages yet" }
         return lastMsg.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     
@@ -99,6 +103,26 @@ public final class Conversation: Identifiable {
             var messageDict: [String: Any] = [
                 "role": msg.roleRaw
             ]
+            
+            if msg.role == .tool {
+                if let toolCallId = msg.toolCallId, !toolCallId.isEmpty {
+                    messageDict["tool_call_id"] = toolCallId
+                }
+                if let name = msg.name, !name.isEmpty {
+                    messageDict["name"] = name
+                }
+                messageDict["content"] = msg.content
+                payloads.append(messageDict)
+                continue
+            }
+            
+            if msg.role == .assistant,
+               let toolCallsJson = msg.toolCallsJson,
+               let tcData = toolCallsJson.data(using: .utf8),
+               let toolCalls = try? JSONSerialization.jsonObject(with: tcData) as? [[String: Any]],
+               !toolCalls.isEmpty {
+                messageDict["tool_calls"] = toolCalls
+            }
             
             var contentParts: [[String: Any]] = []
             if !msg.content.isEmpty {

@@ -16,12 +16,15 @@ public enum MarkdownBlock: Identifiable, Equatable {
         public let indentLevel: Int
         public let text: String
         public let number: Int?
+        /// Task-list state: non-nil for `- [ ]` / `- [x]` items (GitHub task lists).
+        public let checked: Bool?
         
-        public init(id: String = UUID().uuidString, indentLevel: Int, text: String, number: Int? = nil) {
-            self.id = id
+        public init(id: String? = nil, indentLevel: Int, text: String, number: Int? = nil, checked: Bool? = nil) {
+            self.id = id ?? "\(indentLevel)_\(number ?? -1)_\(text)"
             self.indentLevel = indentLevel
             self.text = text
             self.number = number
+            self.checked = checked
         }
     }
     
@@ -40,21 +43,188 @@ public enum MarkdownBlock: Identifiable, Equatable {
         case .blockquote(let text):
             return "bq_\(text.hashValue)"
         case .divider:
-            return "div_\(UUID().uuidString)"
+            return "div"
         case .table(let headers, let rows):
             return "tbl_\(headers.joined())_\(rows.count)"
         }
     }
 }
 
+private struct ConditionalTextSelectionModifier: ViewModifier {
+    let enabled: Bool
+    
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
+    }
+}
+
+private struct RenderedMarkdownBlockView: View, Equatable {
+    let block: MarkdownBlock
+    let isStreaming: Bool
+    
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block && lhs.isStreaming == rhs.isStreaming
+    }
+    
+    var body: some View {
+        switch block {
+        case .heading(let level, let text):
+            renderHeading(level: level, text: text)
+        case .paragraph(let text):
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.body)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        case .codeBlock(let lang, let code):
+            CodeBlockCardView(language: lang, code: code, isStreaming: isStreaming)
+        case .bulletList(let items):
+            renderBulletList(items: items)
+        case .numberedList(let items):
+            renderNumberedList(items: items)
+        case .blockquote(let text):
+            MarkdownBlockquoteView(text: text, isStreaming: isStreaming)
+        case .divider:
+            Divider()
+                .padding(.vertical, 4)
+        case .table(let headers, let rows):
+            MarkdownTableView(headers: headers, rows: rows, isStreaming: isStreaming)
+        }
+    }
+    
+    @ViewBuilder
+    private func renderHeading(level: Int, text: String) -> some View {
+        switch level {
+        case 1:
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.title2)
+                .fontWeight(.bold)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 4)
+        case 2:
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.title3)
+                .fontWeight(.bold)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 3)
+        case 3:
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.headline)
+                .fontWeight(.bold)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+        case 4:
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.subheadline)
+                .fontWeight(.bold)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 1)
+        default:
+            MarkdownContentView.renderInlineMarkdown(text)
+                .font(.footnote)
+                .fontWeight(.semibold)
+                .foregroundColor(Color.themeText)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    
+    @ViewBuilder
+    private func renderBulletList(items: [MarkdownBlock.ListItem]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(items) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let checked = item.checked {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 15))
+                            .foregroundColor(checked ? Color.themeSecondaryText : Color.themeText)
+                            .frame(width: 16, alignment: .center)
+                    } else {
+                        Text(item.indentLevel > 0 ? "◦" : "•")
+                            .font(.system(size: item.indentLevel > 0 ? 12 : 14, weight: .bold))
+                            .foregroundColor(Color.themeSecondaryText)
+                            .frame(width: 12, alignment: .center)
+                    }
+                    
+                    MarkdownContentView.renderInlineMarkdown(item.text)
+                        .font(.body)
+                        .foregroundColor(item.checked == true ? Color.themeSecondaryText : Color.themeText)
+                        .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.leading, CGFloat(item.indentLevel * 14))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    
+    @ViewBuilder
+    private func renderNumberedList(items: [MarkdownBlock.ListItem]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(items) { item in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(item.number ?? 1).")
+                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Color.themeSecondaryText)
+                        .frame(minWidth: 16, alignment: .trailing)
+                    
+                    MarkdownContentView.renderInlineMarkdown(item.text)
+                        .font(.body)
+                        .foregroundColor(Color.themeText)
+                        .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.leading, CGFloat(item.indentLevel * 14))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 public struct MarkdownContentView: View {
     public let content: String
     public let isUser: Bool
+    public let isStreaming: Bool
     @State private var isExpanded = false
     
-    public init(content: String, isUser: Bool = false) {
+    private static let thinkTagRegex = try? NSRegularExpression(pattern: "(?i)<think>[\\s\\S]*?</think>")
+    private static let thoughtTagRegex = try? NSRegularExpression(pattern: "(?i)<thought>[\\s\\S]*?</thought>")
+    private static let codeBlockRegex = try? NSRegularExpression(pattern: "```([a-zA-Z0-9_#+.-]*)\\n?([\\s\\S]*?)(?:```|$)")
+    private static let numberedListRegex = try? NSRegularExpression(pattern: "^(\\d+)\\.\\s+(.*)$")
+    private static let htmlBreakRegex = try? NSRegularExpression(pattern: "<br\\s*/?>")
+    private static let htmlStrongRegex = try? NSRegularExpression(pattern: "<strong>([\\s\\S]*?)</strong>")
+    private static let htmlBoldRegex = try? NSRegularExpression(pattern: "<b>([\\s\\S]*?)</b>")
+    private static let htmlEmRegex = try? NSRegularExpression(pattern: "<em>([\\s\\S]*?)</em>")
+    private static let htmlItalicRegex = try? NSRegularExpression(pattern: "<i>([\\s\\S]*?)</i>")
+    private static let htmlCodeRegex = try? NSRegularExpression(pattern: "<code>([\\s\\S]*?)</code>")
+    private static let htmlParagraphRegex = try? NSRegularExpression(pattern: "<p>([\\s\\S]*?)</p>")
+    private static let htmlAnyTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    
+    public init(content: String, isUser: Bool = false, isStreaming: Bool = false) {
         self.content = content
         self.isUser = isUser
+        self.isStreaming = isStreaming
     }
     
     public var body: some View {
@@ -76,7 +246,7 @@ public struct MarkdownContentView: View {
                     Text(previewText)
                         .font(.body)
                         .foregroundColor(.white)
-                        .textSelection(.enabled)
+                        .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
                     
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -100,155 +270,26 @@ public struct MarkdownContentView: View {
                 Text(trimmed)
                     .font(.body)
                     .foregroundColor(.white)
-                    .textSelection(.enabled)
+                    .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else {
+            let blocks = Self.parseBlocks(content)
             VStack(alignment: .leading, spacing: 8) {
-                let blocks = Self.parseBlocks(content)
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                    renderBlock(block)
+                    RenderedMarkdownBlockView(block: block, isStreaming: isStreaming)
+                        .equatable()
                 }
             }
-            .textSelection(.enabled)
+            .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     
     @ViewBuilder
-    private func renderBlock(_ block: MarkdownBlock) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            renderHeading(level: level, text: text)
-        case .paragraph(let text):
-            Self.renderInlineMarkdown(text)
-                .font(.body)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-        case .codeBlock(let lang, let code):
-            CodeBlockCardView(language: lang, code: code)
-        case .bulletList(let items):
-            renderBulletList(items: items)
-        case .numberedList(let items):
-            renderNumberedList(items: items)
-        case .blockquote(let text):
-            MarkdownBlockquoteView(text: text)
-        case .divider:
-            Divider()
-                .padding(.vertical, 4)
-        case .table(let headers, let rows):
-            MarkdownTableView(headers: headers, rows: rows)
-        }
-    }
-    
-    @ViewBuilder
-    private func renderHeading(level: Int, text: String) -> some View {
-        switch level {
-        case 1:
-            Self.renderInlineMarkdown(text)
-                .font(.title2)
-                .fontWeight(.bold)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
-        case 2:
-            Self.renderInlineMarkdown(text)
-                .font(.title3)
-                .fontWeight(.bold)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 3)
-        case 3:
-            Self.renderInlineMarkdown(text)
-                .font(.headline)
-                .fontWeight(.bold)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 2)
-        case 4:
-            Self.renderInlineMarkdown(text)
-                .font(.subheadline)
-                .fontWeight(.bold)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 1)
-        default:
-            Self.renderInlineMarkdown(text)
-                .font(.footnote)
-                .fontWeight(.semibold)
-                .foregroundColor(Color.themeText)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-    
-    @ViewBuilder
-    private func renderBulletList(items: [MarkdownBlock.ListItem]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(items) { item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.indentLevel > 0 ? "◦" : "•")
-                        .font(.system(size: item.indentLevel > 0 ? 12 : 14, weight: .bold))
-                        .foregroundColor(Color.themeSecondaryText)
-                        .frame(width: 12, alignment: .center)
-                    
-                    Self.renderInlineMarkdown(item.text)
-                        .font(.body)
-                        .foregroundColor(Color.themeText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.leading, CGFloat(item.indentLevel * 14))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    
-    @ViewBuilder
-    private func renderNumberedList(items: [MarkdownBlock.ListItem]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(items) { item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(item.number ?? 1).")
-                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                        .foregroundColor(Color.themeSecondaryText)
-                        .frame(minWidth: 16, alignment: .trailing)
-                    
-                    Self.renderInlineMarkdown(item.text)
-                        .font(.body)
-                        .foregroundColor(Color.themeText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.leading, CGFloat(item.indentLevel * 14))
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    
-    @ViewBuilder
     public static func renderInlineMarkdown(_ text: String, color: Color? = nil) -> some View {
         let cleaned = cleanHtmlAndEntities(text)
-        if let attributed = try? AttributedString(
-            markdown: cleaned,
-            options: AttributedString.MarkdownParsingOptions(
-                allowsExtendedAttributes: true,
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
+        if let attributed = parseInlineAttributed(cleaned) {
             Text(attributed)
                 .foregroundColor(color ?? Color.themeText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -258,19 +299,63 @@ public struct MarkdownContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+
+    /// Parses inline markdown, adding `~~strikethrough~~` support on top of
+    /// Foundation's parser (which does not interpret `~~`). Segments between
+    /// paired `~~` markers get a strikethrough attribute; an unmatched
+    /// trailing marker is treated as literal text.
+    static func parseInlineAttributed(_ text: String) -> AttributedString? {
+        guard text.contains("~~") else {
+            return try? AttributedString(
+                markdown: text,
+                options: AttributedString.MarkdownParsingOptions(
+                    allowsExtendedAttributes: true,
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            )
+        }
+        let segments = text.components(separatedBy: "~~")
+        var result = AttributedString()
+        for (index, segment) in segments.enumerated() {
+            let isStrikethrough = index % 2 == 1 && index < segments.count - 1
+            // Restore the delimiter before an unmatched trailing segment so
+            // a lone `~~` renders literally instead of vanishing.
+            let isUnmatchedTrailing = index % 2 == 1 && index == segments.count - 1
+            let partText = isUnmatchedTrailing ? "~~" + segment : segment
+            var part = (try? AttributedString(
+                markdown: partText,
+                options: AttributedString.MarkdownParsingOptions(
+                    allowsExtendedAttributes: true,
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            )) ?? AttributedString(partText)
+            if isStrikethrough {
+                part.strikethroughStyle = .single
+            }
+            result.append(part)
+        }
+        return result
+    }
+    
+    private static func replacingRegex(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
+        guard let regex else { return text }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+    }
     
     public static func parseBlocks(_ text: String) -> [MarkdownBlock] {
         var cleanText = text
         // Strip thinking/reasoning tags if present
-        cleanText = cleanText.replacingOccurrences(of: "(?i)<think>[\\s\\S]*?</think>", with: "", options: .regularExpression)
-        cleanText = cleanText.replacingOccurrences(of: "(?i)<thought>[\\s\\S]*?</thought>", with: "", options: .regularExpression)
+        if cleanText.contains("<") {
+            cleanText = replacingRegex(thinkTagRegex, in: cleanText, with: "")
+            cleanText = replacingRegex(thoughtTagRegex, in: cleanText, with: "")
+        }
         cleanText = cleanText.trimmingCharacters(in: .whitespacesAndNewlines)
         
         guard !cleanText.isEmpty else { return [] }
         
         var blocks: [MarkdownBlock] = []
-        let codeBlockPattern = "```([a-zA-Z0-9_#+.-]*)\\n?([\\s\\S]*?)(?:```|$)"
-        guard let regex = try? NSRegularExpression(pattern: codeBlockPattern, options: []) else {
+        guard let regex = codeBlockRegex else {
             return parseTextBlocks(cleanText)
         }
         
@@ -387,14 +472,14 @@ public struct MarkdownContentView: View {
             }
             
             // 5. Bullet List (- item, * item, + item)
-            if let bulletItem = parseBulletListItem(line) {
+            if let bulletItem = parseBulletListItem(line, itemIndex: 0) {
                 var items: [MarkdownBlock.ListItem] = [bulletItem]
                 i += 1
                 while i < lines.count {
                     let currLine = lines[i]
                     let currTrimmed = currLine.trimmingCharacters(in: .whitespaces)
                     if currTrimmed.isEmpty {
-                        if i + 1 < lines.count && parseBulletListItem(lines[i + 1]) != nil {
+                        if i + 1 < lines.count && parseBulletListItem(lines[i + 1], itemIndex: items.count) != nil {
                             i += 1
                             continue
                         } else {
@@ -402,7 +487,7 @@ public struct MarkdownContentView: View {
                             break
                         }
                     }
-                    if let nextItem = parseBulletListItem(currLine) {
+                    if let nextItem = parseBulletListItem(currLine, itemIndex: items.count) {
                         items.append(nextItem)
                         i += 1
                     } else {
@@ -414,14 +499,14 @@ public struct MarkdownContentView: View {
             }
             
             // 6. Numbered List (1. item, 2. item)
-            if let numberedItem = parseNumberedListItem(line) {
+            if let numberedItem = parseNumberedListItem(line, itemIndex: 0) {
                 var items: [MarkdownBlock.ListItem] = [numberedItem]
                 i += 1
                 while i < lines.count {
                     let currLine = lines[i]
                     let currTrimmed = currLine.trimmingCharacters(in: .whitespaces)
                     if currTrimmed.isEmpty {
-                        if i + 1 < lines.count && parseNumberedListItem(lines[i + 1]) != nil {
+                        if i + 1 < lines.count && parseNumberedListItem(lines[i + 1], itemIndex: items.count) != nil {
                             i += 1
                             continue
                         } else {
@@ -429,7 +514,7 @@ public struct MarkdownContentView: View {
                             break
                         }
                     }
-                    if let nextItem = parseNumberedListItem(currLine) {
+                    if let nextItem = parseNumberedListItem(currLine, itemIndex: items.count) {
                         items.append(nextItem)
                         i += 1
                     } else {
@@ -481,7 +566,7 @@ public struct MarkdownContentView: View {
         return .heading(level: level, text: headingText)
     }
     
-    private static func parseBulletListItem(_ line: String) -> MarkdownBlock.ListItem? {
+    private static func parseBulletListItem(_ line: String, itemIndex: Int = 0) -> MarkdownBlock.ListItem? {
         var indent = 0
         for char in line {
             if char == " " {
@@ -496,11 +581,21 @@ public struct MarkdownContentView: View {
         guard trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") else {
             return nil
         }
-        let text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-        return MarkdownBlock.ListItem(indentLevel: indent / 2, text: text, number: nil)
+        let indentLevel = indent / 2
+        var text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        // Task list: `- [ ]` / `- [x]` / `- [X]`.
+        var checked: Bool? = nil
+        if text.hasPrefix("[ ] ") || text.hasPrefix("[ ]") {
+            checked = false
+            text = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        } else if text.hasPrefix("[x] ") || text.hasPrefix("[x]") || text.hasPrefix("[X] ") || text.hasPrefix("[X]") {
+            checked = true
+            text = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        return MarkdownBlock.ListItem(id: "li_\(itemIndex)_\(indentLevel)_-1", indentLevel: indentLevel, text: text, number: nil, checked: checked)
     }
     
-    private static func parseNumberedListItem(_ line: String) -> MarkdownBlock.ListItem? {
+    private static func parseNumberedListItem(_ line: String, itemIndex: Int = 0) -> MarkdownBlock.ListItem? {
         var indent = 0
         for char in line {
             if char == " " {
@@ -512,8 +607,7 @@ public struct MarkdownContentView: View {
             }
         }
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        let pattern = "^(\\d+)\\.\\s+(.*)$"
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = numberedListRegex,
               let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)) else {
             return nil
         }
@@ -521,7 +615,8 @@ public struct MarkdownContentView: View {
         let numStr = nsString.substring(with: match.range(at: 1))
         let textStr = nsString.substring(with: match.range(at: 2))
         let number = Int(numStr) ?? 1
-        return MarkdownBlock.ListItem(indentLevel: indent / 2, text: textStr, number: number)
+        let indentLevel = indent / 2
+        return MarkdownBlock.ListItem(id: "li_\(itemIndex)_\(indentLevel)_\(number)", indentLevel: indentLevel, text: textStr, number: number)
     }
     
     private static func isTableDivider(_ line: String) -> Bool {
@@ -555,37 +650,38 @@ public struct MarkdownContentView: View {
     }
     
     public static func cleanHtmlAndEntities(_ text: String) -> String {
+        guard text.contains("<") || text.contains("&") else { return text }
         var result = text
-        // Replace common HTML tags with Markdown equivalents
-        result = result.replacingOccurrences(of: "<br\\s*/?>", with: "\n", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<strong>([\\s\\S]*?)</strong>", with: "**$1**", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<b>([\\s\\S]*?)</b>", with: "**$1**", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<em>([\\s\\S]*?)</em>", with: "*$1*", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<i>([\\s\\S]*?)</i>", with: "*$1*", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<code>([\\s\\S]*?)</code>", with: "`$1`", options: .regularExpression)
-        result = result.replacingOccurrences(of: "<p>([\\s\\S]*?)</p>", with: "$1\n\n", options: .regularExpression)
-        
-        // Strip other HTML tags
-        result = result.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        
-        // Decode HTML entities
-        result = result.replacingOccurrences(of: "&quot;", with: "\"")
-        result = result.replacingOccurrences(of: "&apos;", with: "'")
-        result = result.replacingOccurrences(of: "&#39;", with: "'")
-        result = result.replacingOccurrences(of: "&lt;", with: "<")
-        result = result.replacingOccurrences(of: "&gt;", with: ">")
-        result = result.replacingOccurrences(of: "&amp;", with: "&")
-        result = result.replacingOccurrences(of: "&nbsp;", with: " ")
-        
+        if result.contains("<") {
+            result = replacingRegex(htmlBreakRegex, in: result, with: "\n")
+            result = replacingRegex(htmlStrongRegex, in: result, with: "**$1**")
+            result = replacingRegex(htmlBoldRegex, in: result, with: "**$1**")
+            result = replacingRegex(htmlEmRegex, in: result, with: "*$1*")
+            result = replacingRegex(htmlItalicRegex, in: result, with: "*$1*")
+            result = replacingRegex(htmlCodeRegex, in: result, with: "`$1`")
+            result = replacingRegex(htmlParagraphRegex, in: result, with: "$1\n\n")
+            result = replacingRegex(htmlAnyTagRegex, in: result, with: "")
+        }
+        if result.contains("&") {
+            result = result.replacingOccurrences(of: "&quot;", with: "\"")
+            result = result.replacingOccurrences(of: "&apos;", with: "'")
+            result = result.replacingOccurrences(of: "&#39;", with: "'")
+            result = result.replacingOccurrences(of: "&lt;", with: "<")
+            result = result.replacingOccurrences(of: "&gt;", with: ">")
+            result = result.replacingOccurrences(of: "&amp;", with: "&")
+            result = result.replacingOccurrences(of: "&nbsp;", with: " ")
+        }
         return result
     }
 }
 
 public struct MarkdownBlockquoteView: View {
     public let text: String
+    public let isStreaming: Bool
     
-    public init(text: String) {
+    public init(text: String, isStreaming: Bool = false) {
         self.text = text
+        self.isStreaming = isStreaming
     }
     
     public var body: some View {
@@ -598,7 +694,7 @@ public struct MarkdownBlockquoteView: View {
                 .font(.body)
                 .italic()
                 .foregroundColor(Color.themeSecondaryText)
-                .textSelection(.enabled)
+                .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -615,11 +711,13 @@ public struct MarkdownBlockquoteView: View {
 public struct MarkdownTableView: View {
     public let headers: [String]
     public let rows: [[String]]
+    public let isStreaming: Bool
     @ObservedObject private var connection = ConnectionManager.shared
     
-    public init(headers: [String], rows: [[String]]) {
+    public init(headers: [String], rows: [[String]], isStreaming: Bool = false) {
         self.headers = headers
         self.rows = rows
+        self.isStreaming = isStreaming
     }
     
     public var body: some View {
@@ -671,7 +769,7 @@ public struct MarkdownTableView: View {
                     }
                 }
             }
-            .textSelection(.enabled)
+            .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
             .background(connection.appTheme == "warm_navy" ? Color.themeSurfaceVariant : Color(UIColor.secondarySystemBackground).opacity(0.5))
             .cornerRadius(8)
             .overlay(
@@ -685,12 +783,14 @@ public struct MarkdownTableView: View {
 public struct CodeBlockCardView: View {
     public let language: String
     public let code: String
+    public let isStreaming: Bool
     @State private var isCopied = false
     @ObservedObject private var connection = ConnectionManager.shared
     
-    public init(language: String, code: String) {
+    public init(language: String, code: String, isStreaming: Bool = false) {
         self.language = language
         self.code = code
+        self.isStreaming = isStreaming
     }
     
     public var body: some View {
@@ -736,7 +836,7 @@ public struct CodeBlockCardView: View {
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundColor(Color.themeText)
                     .padding(12)
-                    .textSelection(.enabled)
+                    .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
             }
         }
         .liquidGlass(cornerRadius: 12)

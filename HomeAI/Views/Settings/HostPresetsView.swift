@@ -48,7 +48,7 @@ public struct HostPresetsView: View {
                                                 .foregroundColor(Color.themeText)
                                             
                                             if connection.hostName == preset.hostname && connection.port == preset.port {
-                                                LiquidGlassBadge(text: "Active", tint: .blue)
+                                                SoftGreenBadge(text: "Active", icon: "checkmark.circle.fill")
                                             }
                                         }
                                         

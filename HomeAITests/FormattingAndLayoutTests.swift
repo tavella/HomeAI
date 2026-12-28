@@ -131,6 +131,54 @@ final class FormattingAndLayoutTests: XCTestCase {
         }
     }
     
+    func testMarkdownBlockParsingTaskLists() {
+        let taskMarkdown = """
+        - [ ] Todo item
+        - [x] Done item
+        - [X] Also done
+        - Plain bullet
+        """
+        let blocks = MarkdownContentView.parseBlocks(taskMarkdown)
+        XCTAssertEqual(blocks.count, 1)
+        if case .bulletList(let items) = blocks[0] {
+            XCTAssertEqual(items.count, 4)
+            XCTAssertEqual(items[0].checked, false)
+            XCTAssertEqual(items[0].text, "Todo item")
+            XCTAssertEqual(items[1].checked, true)
+            XCTAssertEqual(items[1].text, "Done item")
+            XCTAssertEqual(items[2].checked, true)
+            XCTAssertEqual(items[2].text, "Also done")
+            XCTAssertNil(items[3].checked)
+            XCTAssertEqual(items[3].text, "Plain bullet")
+        } else {
+            XCTFail("Expected bulletList block")
+        }
+    }
+
+    private func plainText(of attributed: AttributedString) -> String {
+        var result = ""
+        for scalar in attributed.unicodeScalars { result.append(Character(scalar)) }
+        return result
+    }
+
+    func testInlineStrikethroughParsing() {
+        guard let attributed = MarkdownContentView.parseInlineAttributed("Keep ~~struck~~ and **bold** text") else {
+            XCTFail("Expected parsed attributed string")
+            return
+        }
+        XCTAssertEqual(plainText(of: attributed), "Keep struck and bold text")
+        let struckRuns = attributed.runs.filter { $0.strikethroughStyle == .single }
+        XCTAssertEqual(struckRuns.count, 1, "Only the ~~ segment should be struck through")
+
+        // Unmatched marker stays literal and unstruck.
+        guard let unmatched = MarkdownContentView.parseInlineAttributed("Literal ~~ marker") else {
+            XCTFail("Expected parsed attributed string")
+            return
+        }
+        XCTAssertEqual(plainText(of: unmatched), "Literal ~~ marker")
+        XCTAssertTrue(unmatched.runs.allSatisfy { $0.strikethroughStyle == nil })
+    }
+
     func testMarkdownBlockParsingTable() {
         let tableMarkdown = """
         | Language | Typing | Speed |
@@ -470,5 +518,33 @@ final class FormattingAndLayoutTests: XCTestCase {
         
         let shieldView = PrivacyShieldView()
         XCTAssertNotNil(shieldView)
+    }
+    
+    func testMarkdownBlockParsingDeterministicIdentifiersAndStreamingInit() {
+        let markdown = """
+        - Repeat item
+        - Repeat item
+        
+        ---
+        
+        1. First step
+        2. Second step
+        """
+        
+        let firstParse = MarkdownContentView.parseBlocks(markdown)
+        let secondParse = MarkdownContentView.parseBlocks(markdown)
+        
+        XCTAssertEqual(firstParse, secondParse)
+        XCTAssertEqual(firstParse.map(\.id), secondParse.map(\.id))
+        
+        if case .bulletList(let items) = firstParse.first {
+            XCTAssertEqual(items.count, 2)
+            XCTAssertNotEqual(items[0].id, items[1].id)
+        } else {
+            XCTFail("Expected bulletList as first block")
+        }
+        
+        let streamingView = MarkdownContentView(content: markdown, isUser: false, isStreaming: true)
+        XCTAssertTrue(streamingView.isStreaming)
     }
 }

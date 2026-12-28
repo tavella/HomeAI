@@ -19,6 +19,19 @@ public struct PendingImageAttachment: Identifiable, Equatable {
 @MainActor
 public final class ChatViewModel: ObservableObject {
     public static let maxImageAttachments: Int = 5
+    public static let maxToolIterations: Int = 5
+    
+    public struct ActiveToolCallStatus: Equatable, Sendable {
+        public let serverName: String?
+        public let toolName: String
+        public let arguments: String
+        
+        public init(serverName: String?, toolName: String, arguments: String) {
+            self.serverName = serverName
+            self.toolName = toolName
+            self.arguments = arguments
+        }
+    }
     
     @Published public var inputText: String = ""
     @Published public var pendingAttachments: [MessageAttachment] = []
@@ -45,6 +58,7 @@ public final class ChatViewModel: ObservableObject {
     @Published public var isGenerating: Bool = false
     @Published public var streamingResponseText: String = ""
     @Published public var streamingMessageId: UUID? = nil
+    @Published public private(set) var userMessageSendCount: Int = 0
     @Published public var errorMessage: String? = nil
     @Published public var alertTitle: String = "Error"
     @Published public var showErrorAlert: Bool = false
@@ -52,6 +66,7 @@ public final class ChatViewModel: ObservableObject {
     @Published public var isWebSearchActive: Bool = ConnectionManager.shared.isWebSearchEnabled
     @Published public var isSearchingWeb: Bool = false
     @Published public var webSearchStatus: String? = nil
+    @Published public var activeToolCallStatus: ActiveToolCallStatus? = nil
     
     /// Maximum size allowed for individual file attachments (50 MB)
     private let maxAttachmentSizeBytes = 50 * 1024 * 1024
@@ -63,6 +78,7 @@ public final class ChatViewModel: ObservableObject {
     
     private weak var activeSession: Conversation?
     private var activeModelContext: ModelContext?
+    private var pendingStreamedText: String = ""
     
     public init(backgroundTaskManager: BackgroundTaskManager? = nil) {
         self.bgManager = backgroundTaskManager ?? BackgroundTaskManager()
@@ -271,9 +287,11 @@ public final class ChatViewModel: ObservableObject {
             imageData: primaryImageData,
             attachments: allAttachments
         )
+        userMessage.tokenCount = max(1, userMessage.effectiveTokenCount)
         
         session.addMessage(userMessage)
         session.updatedAt = Date()
+        userMessageSendCount += 1
         
         // Auto-generate session title if default
         if session.title == "New Conversation" && !text.isEmpty {
@@ -307,6 +325,7 @@ public final class ChatViewModel: ObservableObject {
             }
             modelContext.delete(message)
             saveContext(modelContext)
+            userMessageSendCount += 1
             generateResponse(for: session, modelContext: modelContext)
         } else if message.role == .user {
             // If the message is a user message, check if there is an error assistant message directly following it
@@ -322,11 +341,14 @@ public final class ChatViewModel: ObservableObject {
                     saveContext(modelContext)
                 }
             }
+            userMessageSendCount += 1
             generateResponse(for: session, modelContext: modelContext)
         }
     }
     
     public func startGeneration(in session: Conversation, modelContext: ModelContext) {
+        self.pendingStreamedText = ""
+        self.streamingResponseText = ""
         generateResponse(for: session, modelContext: modelContext)
     }
     
@@ -367,6 +389,7 @@ public final class ChatViewModel: ObservableObject {
         }
         
         self.isGenerating = true
+        self.pendingStreamedText = ""
         self.streamingResponseText = ""
         let streamId = UUID()
         self.streamingMessageId = streamId
@@ -384,10 +407,11 @@ public final class ChatViewModel: ObservableObject {
         }
         
         let client = HomeAIClient()
-        let messages = session.sortedMessages.filter { !$0.isFailed }
+        let initialMessages = session.sortedMessages.filter { !$0.isFailed }
         let systemPrompt = session.systemPrompt
-        let lastUserQuery = messages.last(where: { $0.role == .user })?.content ?? ""
-        let isToolEnabled = self.isWebSearchActive || ConnectionManager.shared.isWebSearchEnabled
+        let lastUserQuery = initialMessages.last(where: { $0.role == .user })?.content ?? ""
+        let isWebSearchToolEnabled = self.isWebSearchActive || ConnectionManager.shared.isWebSearchEnabled
+        let enabledMCPServers = self.fetchEnabledMCPServerSnapshots(from: modelContext)
         
         currentTask = Task {
             var searchGroundingJson: String? = nil
@@ -397,91 +421,216 @@ public final class ChatViewModel: ObservableObject {
                 connection.activeGeneratingSessionID = nil
                 self.isSearchingWeb = false
                 self.webSearchStatus = nil
+                self.activeToolCallStatus = nil
                 self.activeSession = nil
                 self.activeModelContext = nil
             }
             
             do {
                 let modelSettings = ConnectionManager.shared.settings(for: modelID)
-                
-                let evaluation = HomeAIClient.evaluatePrompt(
-                    messages: Array(messages),
-                    systemPrompt: systemPrompt,
-                    model: modelID,
-                    webSearchContext: nil,
-                    modelSettings: modelSettings
-                )
-                AppLogger.chat.info("Pre-flight context evaluation: \(evaluation.totalTokens) prompt tokens vs \(evaluation.maxContext) max context (willExceed: \(evaluation.willExceed))")
-                
-                let eventStream = client.streamChatEvents(
-                    messages: Array(messages),
-                    systemPrompt: systemPrompt,
-                    model: modelID,
-                    webSearchContext: nil,
-                    modelSettings: modelSettings,
-                    enableTools: isToolEnabled
-                )
-                
-                for try await event in eventStream {
-                    if Task.isCancelled { break }
-                    switch event {
-                    case .content(let token):
-                        self.streamingResponseText += token
-                    case .toolCall(let name, let arguments, _):
-                        let lowerName = name.lowercased()
-                        if lowerName.contains("search") || lowerName.contains("web") || lowerName.contains("weather") {
-                            self.isSearchingWeb = true
-                            self.webSearchStatus = "\(modelID) is searching the web..."
-                            
-                            var query = lastUserQuery
-                            if let data = arguments.data(using: .utf8),
-                               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                               let q = json["query"] as? String ?? json["location"] as? String {
-                                query = q
-                            } else if !arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !arguments.hasPrefix("{") {
-                                query = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
-                            }
-                            
-                            if let searchResult = await WebSearchService.shared.searchOrRetrieve(query: query) {
-                                if let metaData = try? JSONSerialization.data(withJSONObject: [
-                                    "title": searchResult.summaryTitle,
-                                    "urls": searchResult.sourceURLs,
-                                    "isWeather": searchResult.isWeather
-                                ]) {
-                                    searchGroundingJson = String(data: metaData, encoding: .utf8)
-                                }
-                                
-                                let continuationStream = client.streamChatCompletions(
-                                    messages: Array(messages),
-                                    systemPrompt: systemPrompt,
-                                    model: modelID,
-                                    webSearchContext: searchResult.formattedContext,
-                                    modelSettings: modelSettings
-                                )
-                                for try await token in continuationStream {
-                                    if Task.isCancelled { break }
-                                    self.streamingResponseText += token
-                                }
-                            }
-                            self.isSearchingWeb = false
-                            self.webSearchStatus = nil
-                        }
-                    }
+                let mcpTools: [[String: Any]]
+                if !enabledMCPServers.isEmpty {
+                    mcpTools = await MCPClientManager.shared.prepareOpenAITools(for: enabledMCPServers)
+                } else {
+                    mcpTools = []
                 }
                 
-                // Commit completed ChatMessage only after generation finishes
-                if !Task.isCancelled {
-                    let finalAssistantMessage = ChatMessage(
+                for iteration in 0...Self.maxToolIterations {
+                    if Task.isCancelled { break }
+                    
+                    let loopMessages = session.sortedMessages.filter { !$0.isFailed }
+                    if iteration == 0 {
+                        let evaluation = HomeAIClient.evaluatePrompt(
+                            messages: Array(loopMessages),
+                            systemPrompt: systemPrompt,
+                            model: modelID,
+                            webSearchContext: nil,
+                            modelSettings: modelSettings
+                        )
+                        AppLogger.chat.info("Pre-flight context evaluation: \(evaluation.totalTokens) prompt tokens vs \(evaluation.maxContext) max context (willExceed: \(evaluation.willExceed))")
+                    }
+                    
+                    let canInvokeTools = iteration < Self.maxToolIterations
+                    let eventStream = client.streamChatEvents(
+                        messages: Array(loopMessages),
+                        systemPrompt: systemPrompt,
+                        model: modelID,
+                        webSearchContext: nil,
+                        modelSettings: modelSettings,
+                        enableTools: canInvokeTools && isWebSearchToolEnabled,
+                        additionalTools: canInvokeTools ? mcpTools : []
+                    )
+                    
+                    var pendingToolCalls: [(id: String, name: String, arguments: String)] = []
+                    var latestCompletionTokens: Int? = nil
+                    self.pendingStreamedText = ""
+                    var lastUIUpdate = ContinuousClock.now - .milliseconds(100)
+                    let uiUpdateInterval: Duration = .milliseconds(32)
+                    
+                    for try await event in eventStream {
+                        if Task.isCancelled { break }
+                        switch event {
+                        case .content(let token):
+                            self.pendingStreamedText += token
+                            let now = ContinuousClock.now
+                            if self.streamingResponseText.isEmpty || (now - lastUIUpdate) >= uiUpdateInterval {
+                                self.streamingResponseText = self.pendingStreamedText
+                                lastUIUpdate = now
+                            }
+                        case .toolCall(let name, let arguments, let id):
+                            let resolvedId = (id?.isEmpty == false) ? id! : "call_\(UUID().uuidString.prefix(8))"
+                            pendingToolCalls.append((id: resolvedId, name: name, arguments: arguments))
+                        case .usage(_, let completionTokens, _):
+                            if completionTokens > 0 {
+                                latestCompletionTokens = completionTokens
+                            }
+                        }
+                    }
+                    
+                    if !self.pendingStreamedText.isEmpty && self.streamingResponseText != self.pendingStreamedText {
+                        self.streamingResponseText = self.pendingStreamedText
+                    }
+                    
+                    if Task.isCancelled { break }
+                    
+                    if pendingToolCalls.isEmpty {
+                        let resolvedTokenCount = latestCompletionTokens
+                            ?? max(1, HomeAIClient.estimateTokenCount(self.streamingResponseText))
+                        let finalAssistantMessage = ChatMessage(
+                            role: .assistant,
+                            content: self.streamingResponseText,
+                            timestamp: Date(),
+                            isStreaming: false,
+                            tokenCount: resolvedTokenCount,
+                            status: "SENT",
+                            groundingMetadataJson: searchGroundingJson
+                        )
+                        session.addMessage(finalAssistantMessage)
+                        session.updatedAt = Date()
+                        self.saveContext(modelContext)
+                        break
+                    }
+                    
+                    // Persist assistant tool_calls turn and execute each requested tool
+                    let toolCallsPayload: [[String: Any]] = pendingToolCalls.map { tc in
+                        [
+                            "id": tc.id,
+                            "type": "function",
+                            "function": [
+                                "name": tc.name,
+                                "arguments": tc.arguments
+                            ]
+                        ]
+                    }
+                    let encodedToolCallsJson: String?
+                    if let tcData = try? JSONSerialization.data(withJSONObject: toolCallsPayload) {
+                        encodedToolCallsJson = String(data: tcData, encoding: .utf8)
+                    } else {
+                        encodedToolCallsJson = nil
+                    }
+                    
+                    let estimatedToolTurnTokens = HomeAIClient.estimateTokenCount(self.streamingResponseText)
+                        + HomeAIClient.estimateTokenCount(encodedToolCallsJson ?? "")
+                    let assistantToolCallMessage = ChatMessage(
                         role: .assistant,
                         content: self.streamingResponseText,
                         timestamp: Date(),
                         isStreaming: false,
+                        tokenCount: latestCompletionTokens ?? max(1, estimatedToolTurnTokens),
                         status: "SENT",
-                        groundingMetadataJson: searchGroundingJson
+                        toolCallsJson: encodedToolCallsJson
                     )
-                    session.addMessage(finalAssistantMessage)
-                    session.updatedAt = Date()
+                    session.addMessage(assistantToolCallMessage)
+                    self.pendingStreamedText = ""
+                    self.streamingResponseText = ""
                     self.saveContext(modelContext)
+                    
+                    for tc in pendingToolCalls {
+                        if Task.isCancelled { break }
+                        
+                        let lowerName = tc.name.lowercased()
+                        let isLegacyWebSearch = tc.name == "web_search" ||
+                            (enabledMCPServers.isEmpty && (lowerName.contains("search") || lowerName.contains("web") || lowerName.contains("weather")))
+                        
+                        if isLegacyWebSearch {
+                            self.isSearchingWeb = true
+                            self.webSearchStatus = "\(modelID) is searching the web..."
+                            
+                            var query = lastUserQuery
+                            if let data = tc.arguments.data(using: .utf8),
+                               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                               let q = json["query"] as? String ?? json["location"] as? String {
+                                query = q
+                            } else if !tc.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !tc.arguments.hasPrefix("{") {
+                                query = tc.arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                            
+                            let searchResult = await WebSearchService.shared.searchOrRetrieve(query: query)
+                            if let sr = searchResult,
+                               let metaData = try? JSONSerialization.data(withJSONObject: [
+                                   "title": sr.summaryTitle,
+                                   "urls": sr.sourceURLs,
+                                   "isWeather": sr.isWeather
+                               ]) {
+                                searchGroundingJson = String(data: metaData, encoding: .utf8)
+                            }
+                            
+                            let searchContent = searchResult?.formattedContext ?? "No web search results found."
+                            let toolResultMsg = ChatMessage(
+                                role: .tool,
+                                content: searchContent,
+                                timestamp: Date(),
+                                isStreaming: false,
+                                tokenCount: max(1, HomeAIClient.estimateTokenCount(searchContent)),
+                                status: "SENT",
+                                toolCallId: tc.id,
+                                name: tc.name
+                            )
+                            session.addMessage(toolResultMsg)
+                            self.isSearchingWeb = false
+                            self.webSearchStatus = nil
+                            self.saveContext(modelContext)
+                        } else {
+                            let info = MCPClientManager.shared.displayInfo(forExposedToolName: tc.name)
+                            self.activeToolCallStatus = ActiveToolCallStatus(
+                                serverName: info.serverName,
+                                toolName: info.toolName,
+                                arguments: tc.arguments
+                            )
+                            
+                            let execResult = await MCPClientManager.shared.executeToolCall(
+                                exposedName: tc.name,
+                                argumentsJSON: tc.arguments,
+                                enabledServers: enabledMCPServers
+                            )
+                            
+                            let meta = MCPToolCallMetadata(
+                                serverName: execResult.serverName,
+                                rawToolName: execResult.rawToolName,
+                                exposedToolName: execResult.exposedToolName,
+                                arguments: tc.arguments,
+                                isError: execResult.isError,
+                                durationMs: execResult.durationMs
+                            )
+                            let metaJson = (try? JSONEncoder().encode(meta)).flatMap { String(data: $0, encoding: .utf8) }
+                            
+                            let toolResultMsg = ChatMessage(
+                                role: .tool,
+                                content: execResult.output,
+                                timestamp: Date(),
+                                isStreaming: false,
+                                tokenCount: max(1, HomeAIClient.estimateTokenCount(execResult.output)),
+                                status: "SENT",
+                                groundingMetadataJson: metaJson,
+                                toolCallId: tc.id,
+                                name: tc.name
+                            )
+                            session.addMessage(toolResultMsg)
+                            session.updatedAt = Date()
+                            self.activeToolCallStatus = nil
+                            self.saveContext(modelContext)
+                        }
+                    }
                 }
             } catch {
                 if !Task.isCancelled {
@@ -512,6 +661,7 @@ public final class ChatViewModel: ObservableObject {
             }
             
             self.isGenerating = false
+            self.pendingStreamedText = ""
             self.streamingResponseText = ""
             self.streamingMessageId = nil
         }
@@ -537,12 +687,14 @@ public final class ChatViewModel: ObservableObject {
         currentTask = nil
         
         // If generation is stopped while text was streamed, commit partial response
-        if isGenerating && !streamingResponseText.isEmpty, let session = activeSession, let context = activeModelContext {
+        let committedText = !pendingStreamedText.isEmpty ? pendingStreamedText : streamingResponseText
+        if isGenerating && !committedText.isEmpty, let session = activeSession, let context = activeModelContext {
             let partialMessage = ChatMessage(
                 role: .assistant,
-                content: streamingResponseText,
+                content: committedText,
                 timestamp: Date(),
                 isStreaming: false,
+                tokenCount: max(1, HomeAIClient.estimateTokenCount(committedText)),
                 status: "SENT"
             )
             session.addMessage(partialMessage)
@@ -551,14 +703,28 @@ public final class ChatViewModel: ObservableObject {
         }
         
         isGenerating = false
+        pendingStreamedText = ""
         streamingResponseText = ""
         streamingMessageId = nil
         isSearchingWeb = false
         webSearchStatus = nil
+        activeToolCallStatus = nil
         bgManager.end()
         ConnectionManager.shared.activeGeneratingSessionID = nil
         activeSession = nil
         activeModelContext = nil
+    }
+    
+    private func fetchEnabledMCPServerSnapshots(from modelContext: ModelContext) -> [MCPServerSnapshot] {
+        let entityName = String(describing: MCPServerConfig.self)
+        guard modelContext.container.schema.entities.contains(where: { $0.name == entityName }) else {
+            return []
+        }
+        let descriptor = FetchDescriptor<MCPServerConfig>()
+        guard let configs = try? modelContext.fetch(descriptor) else {
+            return []
+        }
+        return configs.filter(\.isEnabled).map { MCPServerSnapshot(from: $0) }
     }
     
     public func saveSessionScreenshot(session: Conversation, messages: [ChatMessage]) {
@@ -597,7 +763,7 @@ public final class ChatViewModel: ObservableObject {
                     .lineLimit(1)
             }
             Divider()
-            ForEach(messages.suffix(3)) { msg in
+            ForEach(messages.filter { ($0.role == .user || $0.role == .assistant) && !$0.content.isEmpty }.suffix(3)) { msg in
                 Text(msg.content)
                     .font(.system(size: 12))
                     .foregroundColor(snippetColor)

@@ -66,7 +66,9 @@ public struct ChatInputTextView: UIViewRepresentable {
         uiView.onPasteImage = onPasteImage
         uiView.onPasteTextAttachment = onPasteTextAttachment
         
-        context.coordinator.recalculateHeight(for: uiView)
+        if uiView.text != context.coordinator.lastMeasuredText || abs(uiView.bounds.width - context.coordinator.lastMeasuredWidth) > 1 {
+            context.coordinator.recalculateHeight(for: uiView)
+        }
     }
     
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView: CustomUITextView, context: Context) -> CGSize? {
@@ -85,6 +87,8 @@ public struct ChatInputTextView: UIViewRepresentable {
     
     public class Coordinator: NSObject, UITextViewDelegate {
         var parent: ChatInputTextView
+        var lastMeasuredText: String = "\0"
+        var lastMeasuredWidth: CGFloat = -1
         
         init(_ parent: ChatInputTextView) {
             self.parent = parent
@@ -99,6 +103,8 @@ public struct ChatInputTextView: UIViewRepresentable {
         }
         
         public func recalculateHeight(for textView: UITextView) {
+            lastMeasuredText = textView.text
+            lastMeasuredWidth = textView.bounds.width
             let fallbackWidth: CGFloat = {
                 if let scene = textView.window?.windowScene {
                     return max(200, scene.coordinateSpace.bounds.width - 120)

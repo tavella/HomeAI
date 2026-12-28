@@ -62,6 +62,8 @@ public struct ConversationSearchResultRowView: View {
             return Color.indigo.opacity(0.18)
         case .system:
             return Color.gray.opacity(0.18)
+        case .tool:
+            return Color.teal.opacity(0.18)
         }
     }
     
@@ -73,6 +75,8 @@ public struct ConversationSearchResultRowView: View {
             return Color.indigo
         case .system:
             return Color.gray
+        case .tool:
+            return Color.teal
         }
     }
     

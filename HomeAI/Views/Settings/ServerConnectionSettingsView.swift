@@ -92,18 +92,30 @@ public struct ServerConnectionSettingsView: View {
                             isTesting: viewModel.isFetchingModels || connection.isTestingConnection
                         )
                         
-                        if let status = viewModel.statusMessage {
+                        if let status = viewModel.statusMessage, !viewModel.isError {
                             Text(status)
                                 .font(.caption)
                                 .foregroundColor(
-                                    status == "Connection test cancelled."
-                                        ? .orange
-                                        : (viewModel.isError ? .red : .green)
+                                    status == "Connection test cancelled." ? .orange : .green
                                 )
-                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         
                         Spacer()
+                    }
+                    
+                    if viewModel.isError, let status = viewModel.statusMessage {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color.red.opacity(0.1))
+                            )
                     }
                     
                     // Base Endpoint Indicator
@@ -284,6 +296,11 @@ public struct ServerConnectionSettingsView: View {
                 HostPresetsView(showingAddPreset: $showingAddPreset) { preset in
                     viewModel.applyPreset(preset)
                 }
+            }
+            
+            // MCP Tool Servers Card
+            if !isInitialSetup {
+                MCPServersSettingsView()
             }
         }
     }
