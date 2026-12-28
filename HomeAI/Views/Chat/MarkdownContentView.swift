@@ -16,12 +16,15 @@ public enum MarkdownBlock: Identifiable, Equatable {
         public let indentLevel: Int
         public let text: String
         public let number: Int?
+        /// Task-list state: non-nil for `- [ ]` / `- [x]` items (GitHub task lists).
+        public let checked: Bool?
         
-        public init(id: String? = nil, indentLevel: Int, text: String, number: Int? = nil) {
+        public init(id: String? = nil, indentLevel: Int, text: String, number: Int? = nil, checked: Bool? = nil) {
             self.id = id ?? "\(indentLevel)_\(number ?? -1)_\(text)"
             self.indentLevel = indentLevel
             self.text = text
             self.number = number
+            self.checked = checked
         }
     }
     
@@ -150,14 +153,21 @@ private struct RenderedMarkdownBlockView: View, Equatable {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(items) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(item.indentLevel > 0 ? "◦" : "•")
-                        .font(.system(size: item.indentLevel > 0 ? 12 : 14, weight: .bold))
-                        .foregroundColor(Color.themeSecondaryText)
-                        .frame(width: 12, alignment: .center)
+                    if let checked = item.checked {
+                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 15))
+                            .foregroundColor(checked ? Color.themeSecondaryText : Color.themeText)
+                            .frame(width: 16, alignment: .center)
+                    } else {
+                        Text(item.indentLevel > 0 ? "◦" : "•")
+                            .font(.system(size: item.indentLevel > 0 ? 12 : 14, weight: .bold))
+                            .foregroundColor(Color.themeSecondaryText)
+                            .frame(width: 12, alignment: .center)
+                    }
                     
                     MarkdownContentView.renderInlineMarkdown(item.text)
                         .font(.body)
-                        .foregroundColor(Color.themeText)
+                        .foregroundColor(item.checked == true ? Color.themeSecondaryText : Color.themeText)
                         .modifier(ConditionalTextSelectionModifier(enabled: !isStreaming))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -279,13 +289,7 @@ public struct MarkdownContentView: View {
     @ViewBuilder
     public static func renderInlineMarkdown(_ text: String, color: Color? = nil) -> some View {
         let cleaned = cleanHtmlAndEntities(text)
-        if let attributed = try? AttributedString(
-            markdown: cleaned,
-            options: AttributedString.MarkdownParsingOptions(
-                allowsExtendedAttributes: true,
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
+        if let attributed = parseInlineAttributed(cleaned) {
             Text(attributed)
                 .foregroundColor(color ?? Color.themeText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -294,6 +298,43 @@ public struct MarkdownContentView: View {
                 .foregroundColor(color ?? Color.themeText)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// Parses inline markdown, adding `~~strikethrough~~` support on top of
+    /// Foundation's parser (which does not interpret `~~`). Segments between
+    /// paired `~~` markers get a strikethrough attribute; an unmatched
+    /// trailing marker is treated as literal text.
+    static func parseInlineAttributed(_ text: String) -> AttributedString? {
+        guard text.contains("~~") else {
+            return try? AttributedString(
+                markdown: text,
+                options: AttributedString.MarkdownParsingOptions(
+                    allowsExtendedAttributes: true,
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            )
+        }
+        let segments = text.components(separatedBy: "~~")
+        var result = AttributedString()
+        for (index, segment) in segments.enumerated() {
+            let isStrikethrough = index % 2 == 1 && index < segments.count - 1
+            // Restore the delimiter before an unmatched trailing segment so
+            // a lone `~~` renders literally instead of vanishing.
+            let isUnmatchedTrailing = index % 2 == 1 && index == segments.count - 1
+            let partText = isUnmatchedTrailing ? "~~" + segment : segment
+            var part = (try? AttributedString(
+                markdown: partText,
+                options: AttributedString.MarkdownParsingOptions(
+                    allowsExtendedAttributes: true,
+                    interpretedSyntax: .inlineOnlyPreservingWhitespace
+                )
+            )) ?? AttributedString(partText)
+            if isStrikethrough {
+                part.strikethroughStyle = .single
+            }
+            result.append(part)
+        }
+        return result
     }
     
     private static func replacingRegex(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
@@ -541,8 +582,17 @@ public struct MarkdownContentView: View {
             return nil
         }
         let indentLevel = indent / 2
-        let text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-        return MarkdownBlock.ListItem(id: "li_\(itemIndex)_\(indentLevel)_-1", indentLevel: indentLevel, text: text, number: nil)
+        var text = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+        // Task list: `- [ ]` / `- [x]` / `- [X]`.
+        var checked: Bool? = nil
+        if text.hasPrefix("[ ] ") || text.hasPrefix("[ ]") {
+            checked = false
+            text = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        } else if text.hasPrefix("[x] ") || text.hasPrefix("[x]") || text.hasPrefix("[X] ") || text.hasPrefix("[X]") {
+            checked = true
+            text = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        }
+        return MarkdownBlock.ListItem(id: "li_\(itemIndex)_\(indentLevel)_-1", indentLevel: indentLevel, text: text, number: nil, checked: checked)
     }
     
     private static func parseNumberedListItem(_ line: String, itemIndex: Int = 0) -> MarkdownBlock.ListItem? {

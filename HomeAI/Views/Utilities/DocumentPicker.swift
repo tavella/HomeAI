@@ -4,13 +4,18 @@ import UniformTypeIdentifiers
 public struct DocumentPicker: UIViewControllerRepresentable {
     @Environment(\.dismiss) private var dismiss
     public var onDocumentPicked: (URL) -> Void
+    public var allowedContentTypes: [UTType] = [.plainText, .json, .sourceCode, .pdf, .data]
     
-    public init(onDocumentPicked: @escaping (URL) -> Void) {
+    public init(
+        onDocumentPicked: @escaping (URL) -> Void,
+        allowedContentTypes: [UTType] = [.plainText, .json, .sourceCode, .pdf, .data]
+    ) {
         self.onDocumentPicked = onDocumentPicked
+        self.allowedContentTypes = allowedContentTypes
     }
     
     public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let contentTypes: [UTType] = [.plainText, .json, .sourceCode, .pdf, .data]
+        let contentTypes = allowedContentTypes
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
